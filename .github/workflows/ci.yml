@@ -50,3 +50,5 @@ jobs:
         with:
           name: surefire-reports
           path: target/surefire-reports
+            PAYTRACK_JWT_SECRET: ci-only-secret-ci-only-secret-ci-only-1234
+
