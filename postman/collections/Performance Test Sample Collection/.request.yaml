@@ -1,0 +1,10 @@
+$kind: http-request
+name: ""
+url: http://localhost:8080/api/auth/login
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: '{"tenantId": {{tenantId}}, "email": "{{email}}", "password": "{{password}}"}'
+order: 1000

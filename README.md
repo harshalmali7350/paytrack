@@ -1,253 +1,91 @@
 # PayTrack
 
-PayTrack is a Java/Spring Boot REST API for managing customers, invoices, invoice payments, recurring invoice templates, and invoice PDF downloads. It uses tenant-aware data access so authenticated requests operate within the tenant carried in the user's JWT.
+Multi-tenant invoicing and collections platform for Meridian Supplies.
+Release v1.0.0. Design details: see the design document in the submission.
 
-> **Project status:** Backend APIs and database migrations are present. A frontend/UI and production deployment are not documented as complete yet. The API examples below are based on the controllers currently in this repository.
+## Stack
 
-## Features
+Java 21, Spring Boot 4, Spring Security (JWT), Spring Data JPA, Flyway, MySQL 8,
+JUnit 5, GitHub Actions, Docker.
 
-- Tenant-scoped customer and invoice operations
-- Customer GSTIN and address details
-- Create invoice drafts, issue invoices, and record payments
-- Split invoice payments between `INSURER` and `PATIENT`
-- Create recurring invoice templates
-- Generate invoice PDFs through short-lived signed download links
-- JWT-based stateless authentication and role-based authorization
-- MySQL persistence with Flyway migrations
-- Docker image build support and GitHub Actions test workflow
+## What it does
 
-## Technology Stack
+- Tenants with users in five roles (owner, finance manager, accountant, collector, read-only)
+- Customers with GSTIN validation, addresses, payment terms and credit limit
+- GST invoices with server-side totals (CGST and SGST within a state, IGST across states)
+- Gapless invoice numbers per financial year, safe under concurrency
+- Lifecycle: draft, issued, partially paid, paid. Issued invoices are never edited;
+  corrections use a linked credit note
+- Invoice and credit-note PDFs, downloaded through a signed 15-minute link
+- Recurring invoices from a monthly template (change request)
+- Client rule: every invoice is split between two payers (insurer and patient) with
+  separate totals, GST, payments and balances
 
-- Java 21
-- Spring Boot
-- Spring Web MVC, Spring Data JPA, Spring Security, and Bean Validation
-- JWT bearer-token authentication
-- MySQL 8 and Flyway
-- Maven
-- OpenPDF
-- Docker and GitHub Actions
+## Run locally
 
-## Prerequisites
+1. Create the database and user in MySQL 8:
 
-- JDK 21
-- MySQL 8
-- Git
-- Docker (optional, for building/running the container)
+   ```sql
+   CREATE DATABASE paytrack CHARACTER SET utf8mb4;
+   CREATE USER 'paytrack'@'localhost' IDENTIFIED BY 'choose-a-password';
+   GRANT ALL PRIVILEGES ON paytrack.* TO 'paytrack'@'localhost';
+   ```
 
-The included Maven Wrapper (`mvnw` / `mvnw.cmd`) downloads and uses the configured Maven distribution; a separate Maven installation is not normally required.
+2. Set environment variables (never commit them):
 
-## Configure MySQL
+   | Variable | Meaning |
+   |---|---|
+   | `DB_PASSWORD` | database password |
+   | `PAYTRACK_JWT_SECRET` | at least 32 random characters |
+   | `DB_URL` | optional, default is local MySQL on port 3306 |
+   | `DB_USERNAME` | optional, default `paytrack` |
+   | `PAYTRACK_SEED_ENABLED` | `true` creates demo data on start |
+   | `PAYTRACK_SEED_PASSWORD` | password of the demo owner (8+ characters) |
 
-Create a database and a user that can access it. Example for a local development database (change the password to your own):
+3. Start: `mvn spring-boot:run`. Flyway creates the tables.
 
-```sql
-CREATE DATABASE paytrack;
-CREATE USER 'paytrack'@'localhost' IDENTIFIED BY 'change-this-password';
-GRANT ALL PRIVILEGES ON paytrack.* TO 'paytrack'@'localhost';
-```
+With the seed on, a demo tenant (id 1) and the login `owner@meridian.test` are created.
 
-Flyway runs the versioned SQL migrations from `src/main/resources/db/migration` when the application starts. Hibernate is configured to validate the schema rather than create it.
-
-## Configuration
-
-The application reads these environment variables:
-
-| Variable | Purpose | Default / example |
-|---|---|---|
-| `DB_URL` | MySQL JDBC connection URL | `jdbc:mysql://localhost:3306/paytrack?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true` |
-| `DB_USERNAME` | Database user | `paytrack` |
-| `DB_PASSWORD` | Database password | Set your local/production password |
-| `PAYTRACK_JWT_SECRET` | Secret used to sign and verify JWTs | Set a strong, private secret of at least 32 bytes |
-| `PORT` | HTTP port | `8080` |
-
-For local development, create `src/main/resources/application-local.properties` (it is imported optionally by the main configuration) and set:
-
-```properties
-DB_URL=jdbc:mysql://localhost:3306/paytrack?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
-DB_USERNAME=paytrack
-DB_PASSWORD=change-this-password
-PAYTRACK_JWT_SECRET=replace-with-a-private-random-secret-of-at-least-32-bytes
-PORT=8080
-```
-
-Do not commit passwords, JWT secrets, or other credentials. Use your deployment platform's secret/environment-variable settings for production.
-
-## Run Locally
-
-Start MySQL and ensure the database/user and configuration above are ready. From the repository root, run:
-
-### Windows (PowerShell)
-
-```powershell
-.\mvnw.cmd clean test
-.\mvnw.cmd spring-boot:run
-```
-
-### Linux / macOS / Git Bash
+## Quick tour of the API
 
 ```bash
-./mvnw clean test
-./mvnw spring-boot:run
+# log in, returns {"token": "..."}
+curl -X POST http://localhost:8080/api/auth/login -H "Content-Type: application/json" \
+  -d '{"tenantId":1,"email":"owner@meridian.test","password":"<seed password>"}'
+
+# customers, invoices (send the token as: Authorization: Bearer <token>)
+POST /api/customers
+POST /api/invoices                 create a draft
+POST /api/invoices/{id}/issue
+POST /api/invoices/{id}/payments   {"payer":"INSURER","amount":708.00}
+POST /api/invoices/{id}/credit-note
+GET  /api/invoices, GET /api/invoices/{id}
+GET  /api/invoices/{id}/pdf-link   returns a signed, expiring URL
+POST /api/recurring                monthly template
 ```
 
-The API listens on `http://localhost:8080` by default. It is a backend API, so opening `/` in a browser may not show a web page.
+A user of one tenant gets 404 for another tenant's records. Without a token the API
+answers 401, and a role without permission gets 403.
 
-## Build and Run the JAR
+## Tests
 
-```bash
-./mvnw clean package
-java -jar target/paytrack-0.0.1-SNAPSHOT.jar
-```
+`mvn test` runs 44 tests against MySQL. Create a second database `paytrack_test`
+and a local `src/test/resources/application-test.properties` with its URL, user and
+password (this file is git-ignored). GitHub Actions runs the same tests on every push
+using a clean MySQL service container.
 
-On Windows, use `mvnw.cmd` instead of `./mvnw`.
+The tests cover: 20 parallel issues get 20 consecutive numbers, three hand-calculated
+GST invoices, tenant isolation over HTTP, roles, recurring invoices (including two
+instances at once), GSTIN checksum, PDF content, signed links and credit notes.
 
-## Docker
+## Deploy (Docker)
 
-Build the image from the repository root:
+The `Dockerfile` builds the jar and runs it. Provide the same environment variables
+as above, with `DB_URL` pointing at a hosted MySQL over TLS, for example
+`jdbc:mysql://HOST:PORT/DBNAME?sslMode=REQUIRED`. The server listens on `$PORT`.
 
-```bash
-docker build -t paytrack .
-```
+## Known limitations
 
-Run it with your MySQL connection and secrets configured. For Docker Desktop connecting to MySQL running on the host, `host.docker.internal` can be used as the database hostname:
-
-```bash
-docker run --rm -p 8080:8080 \
-  -e DB_URL='jdbc:mysql://host.docker.internal:3306/paytrack?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true' \
-  -e DB_USERNAME='paytrack' \
-  -e DB_PASSWORD='change-this-password' \
-  -e PAYTRACK_JWT_SECRET='replace-with-a-private-random-secret-of-at-least-32-bytes' \
-  paytrack
-```
-
-The database must be reachable from the container. Do not put real credentials directly into shell history or commit a secrets file.
-
-## Authentication
-
-There is no public registration endpoint in the current API. A user account must already exist in the database before login. Authenticate with the tenant ID, email, and password:
-
-```bash
-curl -X POST http://localhost:8080/api/auth/login \
-  -H 'Content-Type: application/json' \
-  -d '{"tenantId":1,"email":"user@example.com","password":"your-password"}'
-```
-
-The response contains a JWT token. Send it as a bearer token when calling protected endpoints:
-
-```text
-Authorization: Bearer <token>
-```
-
-The token expires after 8 hours. Access to write operations is restricted by role in the security configuration.
-
-## API Reference
-
-Base URL for local development: `http://localhost:8080`.
-
-| Method | Endpoint | Purpose | Authentication |
-|---|---|---|---|
-| `POST` | `/api/auth/login` | Log in and receive a JWT | Public |
-| `POST` | `/api/customers` | Create a customer | Bearer token; Owner, Finance Manager, or Accountant |
-| `GET` | `/api/customers` | List customers for the authenticated tenant | Bearer token |
-| `POST` | `/api/invoices` | Create an invoice draft | Bearer token; Owner, Finance Manager, or Accountant |
-| `GET` | `/api/invoices` | List invoices for the authenticated tenant | Bearer token |
-| `GET` | `/api/invoices/{id}` | Get an invoice | Bearer token |
-| `POST` | `/api/invoices/{id}/issue` | Issue an invoice | Bearer token; Owner, Finance Manager, or Accountant |
-| `POST` | `/api/invoices/{id}/payments` | Record a payment | Bearer token; Owner, Finance Manager, Accountant, or Collector |
-| `POST` | `/api/recurring` | Create a recurring invoice template | Bearer token; Owner or Finance Manager |
-| `GET` | `/api/invoices/{id}/pdf-link` | Create a signed PDF download link | Bearer token |
-| `GET` | `/api/documents/{token}` | Download the PDF using a valid signed link | Public link; expires after 15 minutes |
-
-### Example: Create a customer
-
-```bash
-curl -X POST http://localhost:8080/api/customers \
-  -H 'Authorization: Bearer <token>' \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "name":"Example Customer",
-    "gstin":"",
-    "billingAddress":"Billing address",
-    "shippingAddress":"Shipping address",
-    "shippingStateCode":"27",
-    "paymentTermsDays":30,
-    "creditLimit":50000.00
-  }'
-```
-
-### Example: Create an invoice draft
-
-```bash
-curl -X POST http://localhost:8080/api/invoices \
-  -H 'Authorization: Bearer <token>' \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "customerId":1,
-    "insurerPct":80.00,
-    "lines":[{
-      "description":"Consultation",
-      "hsnCode":"",
-      "quantity":1,
-      "unitPrice":1000.00,
-      "discountPct":0,
-      "taxRatePct":18.00
-    }]
-  }'
-```
-
-### Example: Record a payment
-
-```bash
-curl -X POST http://localhost:8080/api/invoices/1/payments \
-  -H 'Authorization: Bearer <token>' \
-  -H 'Content-Type: application/json' \
-  -d '{"payer":"PATIENT","amount":200.00}'
-```
-
-`payer` must be `INSURER` or `PATIENT`.
-
-### Example: Create a PDF link
-
-```bash
-curl http://localhost:8080/api/invoices/1/pdf-link \
-  -H 'Authorization: Bearer <token>'
-```
-
-Use the returned `url` to download the PDF before its expiry. Treat the signed URL as a temporary credential and do not share it publicly.
-
-## Project Structure
-
-```text
-src/
-├── main/
-│   ├── java/com/paytrack/
-│   │   ├── api/          # REST controllers and API response/error handling
-│   │   ├── customer/     # Customer domain and service
-│   │   ├── document/     # Invoice PDF and signed links
-│   │   ├── invoice/      # Invoice domain and service
-│   │   ├── numbering/    # Invoice numbering
-│   │   ├── recurring/    # Recurring invoice templates
-│   │   ├── security/     # Login, JWT, and authorization
-│   │   ├── tax/          # Tax logic
-│   │   ├── tenant/       # Tenant domain
-│   │   └── user/         # Application users and roles
-│   └── resources/
-│       ├── db/migration/ # Flyway migrations
-│       └── application.properties
-└── test/                 # Automated tests
-```
-
-## Tests and CI
-
-Run the test suite with `./mvnw clean test` (Windows: `mvnw.cmd clean test`). The repository includes a GitHub Actions workflow that runs tests on pushes and pull requests.
-
-## Current Limitations / Next Steps
-
-- Build and document a frontend/UI for the API.
-- Document the process for provisioning the initial tenant and user; no public registration endpoint is currently exposed.
-- Add API documentation (for example, OpenAPI) and broader request/response examples.
-- Complete production deployment configuration, monitoring, HTTPS, and database backup procedures.
-
-## License
-
-No license has been specified yet.
+Credit notes reverse the whole invoice; there is no VOID endpoint yet; the payer split
+is a percentage; the recurring job runs once a day, so it only fires while the
+service is awake (missed days are caught up on the next run).

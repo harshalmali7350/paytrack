@@ -1,0 +1,27 @@
+$kind: http-request
+name: List Customers
+method: GET
+url: 'http://localhost:8080/api/customers'
+order: 2000
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('Status code is 200', function () {
+          pm.response.to.have.status(200);
+      });
+
+      pm.test('Response is a JSON array', function () {
+          pm.response.to.be.json;
+          pm.expect(pm.response.json()).to.be.an('array');
+      });
+
+      pm.test('Each customer has the expected fields', function () {
+          pm.response.json().forEach(function (c) {
+              pm.expect(c).to.have.property('id');
+              pm.expect(c.id).to.be.a('number');
+              pm.expect(c).to.have.property('name');
+              pm.expect(c.name).to.be.a('string');
+              pm.expect(c).to.include.keys('gstin', 'billingAddress', 'shippingAddress', 'shippingStateCode', 'paymentTermsDays', 'creditLimit');
+          });
+      });

@@ -1,0 +1,43 @@
+$kind: http-request
+name: Login
+method: POST
+url: 'http://localhost:8080/api/auth/login'
+order: 1000
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"tenantId": {{tenantId}}, "email": "{{email}}", "password": "{{password}}"}
+auth:
+  type: noauth
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      if (pm.response.code === 200) {
+          const token = pm.response.json().token;
+          if (token) {
+              pm.environment.set('token', token);
+              console.log('Saved token to environment variable "token"');
+          }
+      } else {
+          console.log('Login failed with status ' + pm.response.code + '; token not updated');
+      }
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test('Status code is 200', function () {
+          pm.response.to.have.status(200);
+      });
+
+      pm.test('Response is JSON', function () {
+          pm.response.to.be.json;
+      });
+
+      pm.test('Response contains a JWT token', function () {
+          const body = pm.response.json();
+          pm.expect(body).to.have.property('token');
+          pm.expect(body.token).to.be.a('string');
+          pm.expect(body.token.split('.')).to.have.lengthOf(3);
+      });
